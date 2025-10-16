@@ -1,5 +1,5 @@
 use actix_web::{App, HttpResponse, HttpServer, Responder, web};
-use pg_graphviz::{Lexer, parse_node, write_dot};
+use pg_planviz::{Lexer, parse_node, write_dot};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 

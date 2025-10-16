@@ -1,5 +1,5 @@
 [package]
-name = "pg_graphviz"
+name = "pg_planviz"
 version = "0.1.0"
 edition = "2024"
 
