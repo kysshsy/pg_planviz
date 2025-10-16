@@ -1,0 +1,19 @@
+[package]
+name = "pg_graphviz"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+actix-web = "4"
+actix-files = "0.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+
+[[bin]]
+name = "dot"
+path = "src/bin/dot.rs"
+
+[[bin]]
+name = "server"
+path = "src/bin/server.rs"
