@@ -2,12 +2,10 @@ use actix_web::{App, HttpResponse, HttpServer, Responder, web};
 use pg_graphviz::{Lexer, parse_node, write_dot};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
-use std::process::{Command, Stdio};
 
 #[derive(Deserialize)]
 struct VisualizeRequest {
     plan: String,
-    format: Option<String>, // "dot", "svg", "png"
 }
 
 #[derive(Serialize)]
@@ -15,7 +13,6 @@ struct VisualizeResponse {
     success: bool,
     message: String,
     dot: Option<String>,
-    svg: Option<String>,
 }
 
 async fn index() -> impl Responder {
@@ -46,7 +43,7 @@ async fn index() -> impl Responder {
             box-shadow: 0 10px 40px rgba(0,0,0,0.1);
             overflow: hidden;
         }
-        .container.fullscreen-mode {
+        .container.hidden {
             display: none;
         }
         header {
@@ -98,6 +95,7 @@ async fn index() -> impl Responder {
             gap: 10px;
             margin-top: 15px;
             align-items: center;
+            flex-wrap: wrap;
         }
         button {
             padding: 12px 30px;
@@ -117,12 +115,16 @@ async fn index() -> impl Responder {
         button:active {
             transform: translateY(0);
         }
-        select {
-            padding: 10px;
-            border: 2px solid #e0e0e0;
-            border-radius: 8px;
-            font-size: 14px;
-            cursor: pointer;
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+        }
+        button.secondary {
+            background: #95a5a6;
+        }
+        button.danger {
+            background: #e74c3c;
         }
         #output {
             border: 2px solid #e0e0e0;
@@ -157,7 +159,7 @@ async fn index() -> impl Responder {
             font-size: 1.2em;
         }
 
-        /* Fullscreen viewer styles */
+        /* Fullscreen Viewer */
         #fullscreen-viewer {
             display: none;
             position: fixed;
@@ -165,7 +167,7 @@ async fn index() -> impl Responder {
             left: 0;
             width: 100vw;
             height: 100vh;
-            background: white;
+            background: #2c3e50;
             z-index: 9999;
             overflow: hidden;
         }
@@ -182,7 +184,7 @@ async fn index() -> impl Responder {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            box-shadow: 0 2px 10px rgba(0,0,0,0.3);
         }
 
         .fullscreen-title {
@@ -192,8 +194,18 @@ async fn index() -> impl Responder {
 
         .fullscreen-controls {
             display: flex;
-            gap: 10px;
+            gap: 15px;
             align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .control-group {
+            display: flex;
+            gap: 5px;
+            align-items: center;
+            background: rgba(255, 255, 255, 0.1);
+            padding: 5px;
+            border-radius: 8px;
         }
 
         .fullscreen-controls button {
@@ -201,38 +213,13 @@ async fn index() -> impl Responder {
             font-size: 14px;
         }
 
+        .fullscreen-controls button.icon-btn {
+            padding: 8px 12px;
+            min-width: 40px;
+        }
+
         .fullscreen-controls button.close-btn {
             background: #e74c3c;
-        }
-
-        .fullscreen-controls button.close-btn:hover {
-            box-shadow: 0 5px 15px rgba(231, 76, 60, 0.4);
-        }
-
-        #fullscreen-content {
-            flex: 1;
-            overflow: auto;
-            padding: 20px;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            background: #f9f9f9;
-        }
-
-        #fullscreen-content svg {
-            max-width: 100%;
-            max-height: 100%;
-            display: block;
-        }
-
-        .zoom-controls {
-            display: flex;
-            gap: 5px;
-        }
-
-        .zoom-controls button {
-            padding: 8px 15px;
-            min-width: 40px;
         }
 
         #zoom-level {
@@ -240,16 +227,64 @@ async fn index() -> impl Responder {
             background: rgba(255, 255, 255, 0.2);
             border-radius: 8px;
             font-weight: 600;
+            min-width: 60px;
+            text-align: center;
         }
 
-        .svg-container {
+        #fullscreen-content {
+            flex: 1;
+            overflow: hidden;
+            position: relative;
+            background: #34495e;
+        }
+
+        #svg-container {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            cursor: grab;
+            overflow: hidden;
+        }
+
+        #svg-container.grabbing {
+            cursor: grabbing;
+        }
+
+        #svg-wrapper {
             transform-origin: center center;
-            transition: transform 0.2s ease;
+            transition: transform 0.1s ease-out;
+        }
+
+        #svg-wrapper svg {
+            display: block;
+        }
+
+        .spinner {
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-top: 4px solid white;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        .help-text {
+            font-size: 12px;
+            color: rgba(255, 255, 255, 0.8);
+            padding: 5px 10px;
         }
     </style>
 </head>
 <body>
-    <div class="container">
+    <div class="container" id="main-container">
         <header>
             <h1>🗺️ PostgreSQL Plan Visualizer</h1>
             <p class="subtitle">Convert nodeToString output to beautiful Graphviz diagrams</p>
@@ -259,22 +294,23 @@ async fn index() -> impl Responder {
                 <h2>Input: nodeToString Output</h2>
                 <textarea id="input" placeholder="Paste your PostgreSQL nodeToString output here..."></textarea>
                 <div class="controls">
-                    <button onclick="visualize()">Visualize</button>
-                    <select id="format">
-                        <option value="svg">SVG</option>
-                        <option value="png">PNG</option>
-                        <option value="dot">DOT</option>
-                    </select>
-                    <button onclick="clearAll()" style="background: #e74c3c;">Clear</button>
+                    <button onclick="visualize()">🎨 Visualize</button>
+                    <button onclick="clearAll()" class="danger">🗑️ Clear</button>
                 </div>
                 <div id="message"></div>
             </div>
             <div class="panel">
-                <h2>Output: Visualization</h2>
+                <h2>Output: Preview</h2>
                 <div id="output">
                     <p style="text-align: center; color: #999; margin-top: 150px;">
-                        Visualization will appear here...
+                        📊 Visualization will appear here...<br><br>
+                        <small>Click "Visualize" to generate the diagram</small>
                     </p>
+                </div>
+                <div class="controls">
+                    <button onclick="openFullscreen()" id="fullscreen-btn" style="display: none;">
+                        🔍 View Fullscreen
+                    </button>
                 </div>
             </div>
         </div>
@@ -285,27 +321,55 @@ async fn index() -> impl Responder {
         <div class="fullscreen-header">
             <div class="fullscreen-title">🗺️ PostgreSQL Plan Visualization</div>
             <div class="fullscreen-controls">
-                <div class="zoom-controls">
-                    <button onclick="zoomOut()">−</button>
+                <div class="control-group">
+                    <button onclick="zoomOut()" class="icon-btn" title="Zoom Out (-)">−</button>
                     <span id="zoom-level">100%</span>
-                    <button onclick="zoomIn()">+</button>
-                    <button onclick="resetZoom()">Reset</button>
+                    <button onclick="zoomIn()" class="icon-btn" title="Zoom In (+)">+</button>
                 </div>
+                <div class="control-group">
+                    <button onclick="resetView()" title="Reset View (R)">🔄 Reset</button>
+                    <button onclick="fitToScreen()" title="Fit to Screen (F)">📐 Fit</button>
+                </div>
+                <span class="help-text">💡 Drag to pan | Scroll to zoom</span>
                 <button class="close-btn" onclick="closeFullscreen()">✕ Close</button>
             </div>
         </div>
         <div id="fullscreen-content">
-            <div class="svg-container" id="svg-container"></div>
+            <div id="svg-container">
+                <div id="svg-wrapper"></div>
+            </div>
         </div>
     </div>
 
+    <!-- Load Graphviz WASM Library -->
+    <script src="https://unpkg.com/@hpcc-js/wasm@2.5.0/dist/graphviz.umd.js"></script>
+
     <script>
+        let currentDot = null;
         let currentZoom = 1;
-        let currentSvg = null;
+        let translateX = 0;
+        let translateY = 0;
+        let isDragging = false;
+        let dragStartX = 0;
+        let dragStartY = 0;
+        let graphviz = null;
+
+        // Initialize Graphviz
+        async function initGraphviz() {
+            if (!graphviz) {
+                try {
+                    graphviz = await window["@hpcc-js/wasm"].Graphviz.load();
+                    console.log("✓ Graphviz WASM loaded successfully");
+                } catch (error) {
+                    console.error("Failed to load Graphviz:", error);
+                    showMessage('Failed to load Graphviz engine', 'error');
+                }
+            }
+            return graphviz;
+        }
 
         async function visualize() {
             const input = document.getElementById('input').value;
-            const format = document.getElementById('format').value;
             const output = document.getElementById('output');
             const message = document.getElementById('message');
 
@@ -314,84 +378,169 @@ async fn index() -> impl Responder {
                 return;
             }
 
-            output.innerHTML = '<p class="loading">Processing...</p>';
+            output.innerHTML = '<div class="loading"><div class="spinner"></div><p style="margin-top: 20px;">Processing...</p></div>';
             message.innerHTML = '';
 
             try {
+                // Step 1: Get DOT from server
                 const response = await fetch('/visualize', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({ plan: input, format: format }),
+                    body: JSON.stringify({ plan: input }),
                 });
 
                 const data = await response.json();
 
-                if (data.success) {
-                    if (format === 'svg' && data.svg) {
-                        output.innerHTML = data.svg;
-                        currentSvg = data.svg;
-                        // Auto open fullscreen
-                        setTimeout(() => openFullscreen(), 300);
-                    } else if (format === 'dot' && data.dot) {
-                        output.innerHTML = '<pre style="text-align: left;">' + escapeHtml(data.dot) + '</pre>';
-                        currentSvg = null;
-                    }
-                    showMessage('✓ Visualization generated successfully! Click to view fullscreen.', 'success');
+                if (data.success && data.dot) {
+                    currentDot = data.dot;
+
+                    // Step 2: Render DOT to SVG using client-side Graphviz
+                    await renderDotToSvg(data.dot, 'output');
+
+                    document.getElementById('fullscreen-btn').style.display = 'inline-block';
+                    showMessage('✓ Visualization generated successfully! Click "View Fullscreen" for better experience.', 'success');
                 } else {
                     output.innerHTML = '<p style="color: #c33;">Failed to generate visualization</p>';
                     showMessage('✗ ' + data.message, 'error');
+                    currentDot = null;
                 }
             } catch (error) {
                 output.innerHTML = '<p style="color: #c33;">Error: ' + error.message + '</p>';
                 showMessage('✗ Network error: ' + error.message, 'error');
+                currentDot = null;
             }
         }
 
-        function openFullscreen() {
-            if (!currentSvg) return;
+        async function renderDotToSvg(dot, containerId) {
+            const gv = await initGraphviz();
+            if (!gv) {
+                throw new Error("Graphviz not initialized");
+            }
+
+            try {
+                const svg = await gv.dot(dot);
+                document.getElementById(containerId).innerHTML = svg;
+            } catch (error) {
+                console.error("Graphviz render error:", error);
+                throw new Error("Failed to render DOT: " + error.message);
+            }
+        }
+
+        async function openFullscreen() {
+            if (!currentDot) return;
 
             const viewer = document.getElementById('fullscreen-viewer');
-            const container = document.getElementById('svg-container');
-            const mainContainer = document.querySelector('.container');
+            const container = document.getElementById('main-container');
+            const wrapper = document.getElementById('svg-wrapper');
 
-            container.innerHTML = currentSvg;
             viewer.classList.add('active');
-            mainContainer.classList.add('fullscreen-mode');
+            container.classList.add('hidden');
 
-            currentZoom = 1;
-            updateZoomDisplay();
+            // Render in fullscreen
+            wrapper.innerHTML = '<div class="loading"><div class="spinner"></div><p style="margin-top: 20px; color: white;">Rendering...</p></div>';
+
+            try {
+                const gv = await initGraphviz();
+                const svg = await gv.dot(currentDot);
+                wrapper.innerHTML = svg;
+
+                resetView();
+                setupPanZoom();
+            } catch (error) {
+                wrapper.innerHTML = '<p style="color: #e74c3c;">Failed to render: ' + error.message + '</p>';
+            }
         }
 
         function closeFullscreen() {
             const viewer = document.getElementById('fullscreen-viewer');
-            const mainContainer = document.querySelector('.container');
+            const container = document.getElementById('main-container');
 
             viewer.classList.remove('active');
-            mainContainer.classList.remove('fullscreen-mode');
+            container.classList.remove('hidden');
 
-            currentZoom = 1;
+            resetView();
         }
 
-        function zoomIn() {
-            currentZoom = Math.min(currentZoom + 0.2, 3);
-            applyZoom();
-        }
-
-        function zoomOut() {
-            currentZoom = Math.max(currentZoom - 0.2, 0.2);
-            applyZoom();
-        }
-
-        function resetZoom() {
-            currentZoom = 1;
-            applyZoom();
-        }
-
-        function applyZoom() {
+        function setupPanZoom() {
             const container = document.getElementById('svg-container');
-            container.style.transform = `scale(${currentZoom})`;
+            const wrapper = document.getElementById('svg-wrapper');
+
+            // Mouse drag
+            container.addEventListener('mousedown', (e) => {
+                if (e.button === 0) { // Left mouse button
+                    isDragging = true;
+                    dragStartX = e.clientX - translateX;
+                    dragStartY = e.clientY - translateY;
+                    container.classList.add('grabbing');
+                }
+            });
+
+            document.addEventListener('mousemove', (e) => {
+                if (isDragging) {
+                    translateX = e.clientX - dragStartX;
+                    translateY = e.clientY - dragStartY;
+                    updateTransform();
+                }
+            });
+
+            document.addEventListener('mouseup', () => {
+                isDragging = false;
+                container.classList.remove('grabbing');
+            });
+
+            // Mouse wheel zoom
+            container.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                const delta = e.deltaY > 0 ? -0.01 : 0.01;
+                currentZoom = Math.max(0.1, Math.min(5, currentZoom + delta));
+                updateTransform();
+            }, { passive: false });
+
+            // Touch support
+            let touchStartDistance = 0;
+            let touchStartZoom = 1;
+
+            container.addEventListener('touchstart', (e) => {
+                if (e.touches.length === 2) {
+                    touchStartDistance = getTouchDistance(e.touches);
+                    touchStartZoom = currentZoom;
+                } else if (e.touches.length === 1) {
+                    isDragging = true;
+                    dragStartX = e.touches[0].clientX - translateX;
+                    dragStartY = e.touches[0].clientY - translateY;
+                }
+            });
+
+            container.addEventListener('touchmove', (e) => {
+                e.preventDefault();
+                if (e.touches.length === 2) {
+                    const distance = getTouchDistance(e.touches);
+                    currentZoom = touchStartZoom * (distance / touchStartDistance);
+                    currentZoom = Math.max(0.1, Math.min(5, currentZoom));
+                    updateTransform();
+                } else if (e.touches.length === 1 && isDragging) {
+                    translateX = e.touches[0].clientX - dragStartX;
+                    translateY = e.touches[0].clientY - dragStartY;
+                    updateTransform();
+                }
+            }, { passive: false });
+
+            container.addEventListener('touchend', () => {
+                isDragging = false;
+            });
+        }
+
+        function getTouchDistance(touches) {
+            const dx = touches[0].clientX - touches[1].clientX;
+            const dy = touches[0].clientY - touches[1].clientY;
+            return Math.sqrt(dx * dx + dy * dy);
+        }
+
+        function updateTransform() {
+            const wrapper = document.getElementById('svg-wrapper');
+            wrapper.style.transform = `translate(${translateX}px, ${translateY}px) scale(${currentZoom})`;
             updateZoomDisplay();
         }
 
@@ -400,15 +549,41 @@ async fn index() -> impl Responder {
             display.textContent = Math.round(currentZoom * 100) + '%';
         }
 
-        // Allow clicking on output to open fullscreen
-        document.addEventListener('DOMContentLoaded', function() {
-            const output = document.getElementById('output');
-            output.addEventListener('click', function(e) {
-                if (currentSvg && e.target.closest('svg')) {
-                    openFullscreen();
-                }
-            });
-        });
+        function zoomIn() {
+            currentZoom = Math.min(currentZoom * 1.2, 5);
+            updateTransform();
+        }
+
+        function zoomOut() {
+            currentZoom = Math.max(currentZoom / 1.2, 0.1);
+            updateTransform();
+        }
+
+        function resetView() {
+            currentZoom = 1;
+            translateX = 0;
+            translateY = 0;
+            updateTransform();
+        }
+
+        function fitToScreen() {
+            const wrapper = document.getElementById('svg-wrapper');
+            const container = document.getElementById('svg-container');
+            const svg = wrapper.querySelector('svg');
+
+            if (!svg) return;
+
+            const svgRect = svg.getBBox();
+            const containerRect = container.getBoundingClientRect();
+
+            const scaleX = containerRect.width / svgRect.width;
+            const scaleY = containerRect.height / svgRect.height;
+
+            currentZoom = Math.min(scaleX, scaleY) * 0.9;
+            translateX = 0;
+            translateY = 0;
+            updateTransform();
+        }
 
         function showMessage(text, type) {
             const message = document.getElementById('message');
@@ -417,31 +592,42 @@ async fn index() -> impl Responder {
 
         function clearAll() {
             document.getElementById('input').value = '';
-            document.getElementById('output').innerHTML = '<p style="text-align: center; color: #999; margin-top: 150px;">Visualization will appear here...</p>';
+            document.getElementById('output').innerHTML = '<p style="text-align: center; color: #999; margin-top: 150px;">📊 Visualization will appear here...<br><br><small>Click "Visualize" to generate the diagram</small></p>';
             document.getElementById('message').innerHTML = '';
-        }
-
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
+            document.getElementById('fullscreen-btn').style.display = 'none';
+            currentDot = null;
         }
 
         // Keyboard shortcuts
         document.addEventListener('keydown', function(e) {
             const viewer = document.getElementById('fullscreen-viewer');
             if (viewer.classList.contains('active')) {
-                if (e.key === 'Escape') {
-                    closeFullscreen();
-                } else if (e.key === '+' || e.key === '=') {
-                    zoomIn();
-                } else if (e.key === '-') {
-                    zoomOut();
-                } else if (e.key === '0') {
-                    resetZoom();
+                switch(e.key) {
+                    case 'Escape':
+                        closeFullscreen();
+                        break;
+                    case '+':
+                    case '=':
+                        zoomIn();
+                        break;
+                    case '-':
+                        zoomOut();
+                        break;
+                    case '0':
+                    case 'r':
+                    case 'R':
+                        resetView();
+                        break;
+                    case 'f':
+                    case 'F':
+                        fitToScreen();
+                        break;
                 }
             }
         });
+
+        // Initialize Graphviz on page load
+        initGraphviz();
     </script>
 </body>
 </html>
@@ -462,79 +648,21 @@ async fn visualize(req: web::Json<VisualizeRequest>) -> impl Responder {
                     success: false,
                     message: format!("Failed to generate DOT: {}", e),
                     dot: None,
-                    svg: None,
                 });
             }
 
             let dot_string = String::from_utf8(dot_buffer.into_inner()).unwrap();
 
-            let format = req.format.as_deref().unwrap_or("svg");
-
-            match format {
-                "dot" => HttpResponse::Ok().json(VisualizeResponse {
-                    success: true,
-                    message: "DOT generated successfully".to_string(),
-                    dot: Some(dot_string),
-                    svg: None,
-                }),
-                "svg" => {
-                    // Convert DOT to SVG using graphviz
-                    match Command::new("dot")
-                        .arg("-Tsvg")
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .spawn()
-                    {
-                        Ok(mut child) => {
-                            if let Some(mut stdin) = child.stdin.take() {
-                                use std::io::Write;
-                                let _ = stdin.write_all(dot_string.as_bytes());
-                            }
-
-                            match child.wait_with_output() {
-                                Ok(output) => {
-                                    let svg = String::from_utf8_lossy(&output.stdout).to_string();
-                                    HttpResponse::Ok().json(VisualizeResponse {
-                                        success: true,
-                                        message: "SVG generated successfully".to_string(),
-                                        dot: Some(dot_string),
-                                        svg: Some(svg),
-                                    })
-                                }
-                                Err(e) => {
-                                    HttpResponse::InternalServerError().json(VisualizeResponse {
-                                        success: false,
-                                        message: format!("Failed to execute dot: {}", e),
-                                        dot: Some(dot_string),
-                                        svg: None,
-                                    })
-                                }
-                            }
-                        }
-                        Err(e) => HttpResponse::InternalServerError().json(VisualizeResponse {
-                            success: false,
-                            message: format!(
-                                "Failed to spawn dot command (is Graphviz installed?): {}",
-                                e
-                            ),
-                            dot: Some(dot_string),
-                            svg: None,
-                        }),
-                    }
-                }
-                _ => HttpResponse::BadRequest().json(VisualizeResponse {
-                    success: false,
-                    message: "Unsupported format".to_string(),
-                    dot: None,
-                    svg: None,
-                }),
-            }
+            HttpResponse::Ok().json(VisualizeResponse {
+                success: true,
+                message: "DOT generated successfully".to_string(),
+                dot: Some(dot_string),
+            })
         }
         Err(e) => HttpResponse::BadRequest().json(VisualizeResponse {
             success: false,
             message: format!("Parse error: {}", e),
             dot: None,
-            svg: None,
         }),
     }
 }
@@ -546,6 +674,7 @@ async fn main() -> std::io::Result<()> {
     println!("   - http://127.0.0.1:8080");
     println!("   - http://192.168.0.103:8080");
     println!("📊 Open your browser and paste nodeToString output!");
+    println!("✨ Using client-side rendering (no Graphviz installation required)");
 
     HttpServer::new(|| {
         App::new()
